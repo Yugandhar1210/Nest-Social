@@ -1,20 +1,14 @@
 import { Global, Module } from '@nestjs/common';
 import { NotificationService } from './notification.service';
 import { NotificationController } from './notification.controller';
-import { MongooseModule } from '@nestjs/mongoose';
-import {
-  Notification,
-  NotificationSchema,
-} from './schemas/notification.schema';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { NotificationEntity } from './entities/notification.entity';
 import { NotificationGateway } from './notification.gateway';
+import { UserModule } from 'src/user/user.module';
 
 @Global()
 @Module({
-  imports: [
-    MongooseModule.forFeature([
-      { name: Notification.name, schema: NotificationSchema },
-    ]),
-  ],
+  imports: [TypeOrmModule.forFeature([NotificationEntity]), UserModule],
   controllers: [NotificationController],
   providers: [NotificationService, NotificationGateway],
   exports: [NotificationService],

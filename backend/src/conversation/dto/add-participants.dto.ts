@@ -1,7 +1,7 @@
-import { IsArray, IsMongoId } from 'class-validator';
+import { IsArray, IsUUID } from 'class-validator';
 
 export class AddParticipantsDto {
   @IsArray()
-  @IsMongoId({ each: true })
+  @IsUUID('4', { each: true })
   participantIds: string[];
 }

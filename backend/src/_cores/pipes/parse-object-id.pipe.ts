@@ -1,10 +1,10 @@
 import { PipeTransform, Injectable, BadRequestException } from '@nestjs/common';
-import { isValidObjectId } from 'mongoose';
+import { isUUID } from 'class-validator';
 
 @Injectable()
 export class ParseObjectIdPipe implements PipeTransform {
   transform(value: string) {
-    if (!isValidObjectId(value)) {
+    if (!isUUID(value, '4')) {
       throw new BadRequestException(`The object id: ${value} invalid`);
     }
     return value;

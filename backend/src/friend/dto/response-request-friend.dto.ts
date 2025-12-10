@@ -6,7 +6,7 @@ export class ResponseFriendRequestDto {
   @ObjectId()
   _id: string;
   @Expose()
-  @Transform(({ obj }) => obj?.sender?._id)
+  @Transform(({ obj }) => obj?.sender?.id)
   senderId: string;
   @Expose()
   @Transform(({ obj }) => obj?.sender?.name)

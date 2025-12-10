@@ -1,23 +1,45 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
 import { AddReactionDto } from 'src/post/dto/add-reaction.dto';
-import { Reaction } from './schemas/reaction.schema';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { ReactionEntity } from './entities/reaction.entity';
+import { PostEntity } from 'src/post/entities/post.entity';
+import { UserEntity } from 'src/user/entities/user.entity';
 
 @Injectable()
 export class ReactionService {
   constructor(
-    @InjectModel(Reaction.name) private reactionModel: Model<Reaction>,
+    @InjectRepository(ReactionEntity)
+    private readonly reactionRepository: Repository<ReactionEntity>,
+    @InjectRepository(PostEntity)
+    private readonly postRepository: Repository<PostEntity>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
   ) {}
 
-  create(createReactionDto: AddReactionDto, currentUser: IUserPayload) {
-    const reaction = new this.reactionModel({
-      post: createReactionDto.postId,
+  async create(createReactionDto: AddReactionDto, currentUser: IUserPayload) {
+    const post = await this.postRepository.findOne({
+      where: { id: createReactionDto.postId },
+    });
+    if (!post) {
+      throw new NotFoundException('Post not found');
+    }
+
+    const currentUserId = String(currentUser._id);
+    const user = await this.userRepository.findOne({
+      where: { id: currentUserId },
+    });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const reaction = this.reactionRepository.create({
+      post,
       type: createReactionDto.type,
-      user: currentUser._id,
+      user,
     });
 
-    return reaction.save();
+    return this.reactionRepository.save(reaction);
   }
 
   findAll() {
@@ -25,7 +47,15 @@ export class ReactionService {
   }
 
   findExisting(postId: string, userId: string) {
-    return this.reactionModel.findOne({ post: postId, user: userId });
+    const postIdValue = String(postId);
+    const userIdValue = String(userId);
+    return this.reactionRepository.findOne({
+      where: {
+        post: { id: postIdValue },
+        user: { id: userIdValue },
+      },
+      relations: ['post', 'user'],
+    });
   }
 
   findOne(id: number) {
@@ -33,34 +63,38 @@ export class ReactionService {
   }
 
   async update(id: string, type: IReactionType) {
-    const reaction = await this.reactionModel.findByIdAndUpdate(
-      id,
-      { type },
-      { new: true },
-    );
+    const reaction = await this.reactionRepository.findOne({ where: { id } });
+    if (!reaction) {
+      throw new NotFoundException('Reaction not found');
+    }
 
-    if (!reaction) throw new NotFoundException('Reaction not found');
-
-    return reaction;
+    reaction.type = type;
+    return this.reactionRepository.save(reaction);
   }
 
   async remove(id: string) {
-    const reaction = await this.reactionModel.findByIdAndDelete(id);
-    if (!reaction) throw new NotFoundException('Reaction not found');
+    const result = await this.reactionRepository.delete(id);
+    if (!result.affected) throw new NotFoundException('Reaction not found');
   }
 
   async delete(postId: string, userId: string) {
-    const data = await this.reactionModel.findOneAndDelete({
-      post: postId,
-      user: userId,
-    });
+    const postIdValue = String(postId);
+    const userIdValue = String(userId);
+    const existing = await this.findExisting(postIdValue, userIdValue);
+    if (!existing) {
+      return null;
+    }
 
-    return data;
+    await this.reactionRepository.remove(existing);
+    return existing;
   }
 
-  async findPostReaction(postId: string) {
-    return this.reactionModel
-      .find({ post: postId })
-      .populate('user', 'name avatar');
+  findPostReaction(postId: string) {
+    const postIdValue = String(postId);
+    return this.reactionRepository.find({
+      where: { post: { id: postIdValue } },
+      relations: ['user', 'post'],
+      order: { createdAt: 'DESC' },
+    });
   }
 }

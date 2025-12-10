@@ -1,15 +1,13 @@
 import { Module } from '@nestjs/common';
 import { ReactionService } from './reaction.service';
 import { ReactionController } from './reaction.controller';
-import { MongooseModule } from '@nestjs/mongoose';
-import { Reaction, ReactionSchema } from './schemas/reaction.schema';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { ReactionEntity } from './entities/reaction.entity';
+import { PostEntity } from 'src/post/entities/post.entity';
+import { UserEntity } from 'src/user/entities/user.entity';
 
 @Module({
-  imports: [
-    MongooseModule.forFeature([
-      { name: Reaction.name, schema: ReactionSchema },
-    ]),
-  ],
+  imports: [TypeOrmModule.forFeature([ReactionEntity, PostEntity, UserEntity])],
   controllers: [ReactionController],
   providers: [ReactionService],
   exports: [ReactionService],

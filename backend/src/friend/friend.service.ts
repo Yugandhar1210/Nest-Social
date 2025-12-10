@@ -4,51 +4,49 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { CurrentUser } from 'src/_cores/decorators/current-user.decorator';
-import { InjectModel } from '@nestjs/mongoose';
-import { FriendRequest } from './schemas/friend-request.schemas';
-import { Model } from 'mongoose';
 import { UserService } from 'src/user/user.service';
 import { FriendGateway } from './friend.gateway';
 import { transformDto } from 'src/_cores/utils/transform-dto.utils';
 import { ResponseFriendRequestDto } from './dto/response-request-friend.dto';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository, In } from 'typeorm';
+import { FriendRequestEntity } from './entities/friend-request.entity';
+import { UserEntity } from 'src/user/entities/user.entity';
 
 @Injectable()
 export class FriendService {
   constructor(
-    @InjectModel(FriendRequest.name)
-    private friendRequestModel: Model<FriendRequest>,
+    @InjectRepository(FriendRequestEntity)
+    private readonly friendRequestRepository: Repository<FriendRequestEntity>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
     private userService: UserService,
     private friendGateway: FriendGateway,
   ) {}
 
-  async create(@CurrentUser() currentUser: IUserPayload, receiverId: string) {
+  async create(currentUser: IUserPayload, receiverId: string) {
+    const currentUserId: string = currentUser._id;
     // receiver user exist
     const receiver = await this.userService.findOne(receiverId);
+    const receiverIdValue: string = receiver.id;
     // Prevent send a request to yourself
-    if (currentUser._id === receiver._id.toString())
+    if (currentUserId === receiverIdValue)
       throw new BadRequestException('Cannot send a friend request to yourself');
 
-    // Prevent duplicate the same friend
-    // const existingFriendRequest = await this.friendRequestModel.findOne({
-    //   sender: currentUser._id,
-    //   receiver: receiver._id,
-    //   status: { $in: ['pending', 'accept'] },
-    // });
-
-    const existingFriendRequest = await this.friendRequestModel.findOne({
-      $or: [
+    const existingFriendRequest = await this.friendRequestRepository.findOne({
+      where: [
         {
-          sender: currentUser._id,
-          receiver: receiver._id,
-          status: { $in: ['pending', 'accept'] },
+          sender: { id: currentUserId },
+          receiver: { id: receiverIdValue },
+          status: In(['pending', 'accept']),
         },
         {
-          sender: receiver._id,
-          receiver: currentUser._id,
-          status: { $in: ['pending', 'accept'] },
+          sender: { id: receiverIdValue },
+          receiver: { id: currentUserId },
+          status: In(['pending', 'accept']),
         },
       ],
+      relations: ['sender', 'receiver'],
     });
 
     if (existingFriendRequest)
@@ -56,17 +54,25 @@ export class FriendService {
         'This user already sent request to you, please accept that',
       );
 
-    const friendRequest = new this.friendRequestModel({
-      sender: currentUser._id,
-      receiver: receiver._id,
+    const sender = await this.userRepository.findOne({
+      where: { id: currentUserId },
+    });
+
+    if (!sender) {
+      throw new NotFoundException('Sender not found');
+    }
+
+    const friendRequest = this.friendRequestRepository.create({
+      sender,
+      receiver,
       status: 'pending',
     });
 
-    const savedFriendRequest = await friendRequest.save();
+    const savedFriendRequest =
+      await this.friendRequestRepository.save(friendRequest);
 
-    const populatedFriendRequest = await this.findOne(
-      savedFriendRequest._id.toString(),
-    );
+    const savedFriendRequestId: string = savedFriendRequest.id;
+    const populatedFriendRequest = await this.findOne(savedFriendRequestId);
 
     const responseFriendRequestDto = transformDto(
       ResponseFriendRequestDto,
@@ -74,25 +80,26 @@ export class FriendService {
     );
 
     this.friendGateway.handleSendFriendRequest(
-      receiverId,
+      receiverIdValue,
       responseFriendRequestDto,
     );
   }
 
-  async unFriend(@CurrentUser() currentUser: IUserPayload, friendId: string) {
+  async unFriend(currentUser: IUserPayload, friendId: string) {
+    const currentUserId: string = currentUser._id;
     const friend = await this.userService.findOne(friendId);
-
     if (!friend) {
       throw new NotFoundException('User not found');
     }
+    const friendIdValue: string = friend.id;
 
-    if (currentUser._id === friend._id.toString()) {
+    if (currentUserId === friendIdValue) {
       throw new BadRequestException('You cannot unfriend yourself');
     }
 
     const isFriend = await this.userService.checkIsFriend(
-      currentUser._id,
-      friend._id.toString(),
+      currentUserId,
+      friendIdValue,
     );
 
     if (!isFriend) {
@@ -100,30 +107,36 @@ export class FriendService {
     }
 
     // Remove Friend both side
-    await this.userService.removeFriend(currentUser._id, friend._id.toString());
-    await this.userService.removeFriend(friend._id.toString(), currentUser._id);
+    await this.userService.removeFriend(currentUserId, friendIdValue);
+    await this.userService.removeFriend(friendIdValue, currentUserId);
 
-    // Remove FriendRequest (accept) both side
-    await this.friendRequestModel.deleteOne({
-      $or: [
-        { sender: currentUser._id, receiver: friend._id, status: 'accept' },
-        { sender: friend._id, receiver: currentUser._id, status: 'accept' },
-      ],
-    });
+    await this.friendRequestRepository
+      .createQueryBuilder()
+      .delete()
+      .where(
+        'status = :status AND (("senderId" = :sender1 AND "receiverId" = :receiver1) OR ("senderId" = :sender2 AND "receiverId" = :receiver2))',
+        {
+          status: 'accept',
+          sender1: currentUserId,
+          receiver1: friendIdValue,
+          sender2: friendIdValue,
+          receiver2: currentUserId,
+        },
+      )
+      .execute();
 
-    this.friendGateway.handleUnfriend(
-      friend._id.toString(),
-      currentUser._id.toString(),
-    );
+    this.friendGateway.handleUnfriend(friendIdValue, currentUserId);
   }
 
   async acceptFriendRequest(
-    @CurrentUser() currentUser: IUserPayload,
+    currentUser: IUserPayload,
     friendRequestId: string,
   ) {
-    const friendRequest = await this.friendRequestModel
-      .findById(friendRequestId)
-      .populate('sender', 'name avatar');
+    const currentUserId: string = currentUser._id;
+    const friendRequest = await this.friendRequestRepository.findOne({
+      where: { id: friendRequestId },
+      relations: ['sender', 'receiver'],
+    });
 
     if (!friendRequest) {
       throw new NotFoundException('Friend request not found');
@@ -133,22 +146,31 @@ export class FriendService {
       throw new BadRequestException('Request already handled');
     }
 
-    if (currentUser._id !== friendRequest.receiver._id.toString()) {
+    const receiverId = friendRequest.receiver?.id;
+    if (typeof receiverId !== 'string') {
+      throw new BadRequestException(
+        'Friend request receiver identifier is invalid',
+      );
+    }
+    const receiverIdValue: string = receiverId;
+    if (currentUserId !== receiverIdValue) {
       throw new ForbiddenException();
     }
 
     friendRequest.status = 'accept';
-    await friendRequest.save();
+    await this.friendRequestRepository.save(friendRequest);
 
-    await this.userService.addFriend(
-      friendRequest.sender._id.toString(),
-      friendRequest.receiver._id.toString(),
-    );
+    const senderId = friendRequest.sender?.id;
+    if (typeof senderId !== 'string') {
+      throw new BadRequestException(
+        'Friend request sender identifier is invalid',
+      );
+    }
+    const senderIdValue: string = senderId;
 
-    await this.userService.addFriend(
-      friendRequest.receiver._id.toString(),
-      friendRequest.sender._id.toString(),
-    );
+    await this.userService.addFriend(senderIdValue, receiverIdValue);
+
+    await this.userService.addFriend(receiverIdValue, senderIdValue);
 
     // FE: filter out the _id => friendsPending
     // FE: push { } to => myFriends
@@ -169,18 +191,21 @@ export class FriendService {
     // });
 
     this.friendGateway.handleAcceptRequest(
-      friendRequest.sender._id.toString(),
+      senderIdValue,
       responseFriendRequestDto,
-      currentUser._id,
+      currentUserId,
     );
   }
 
   async rejectFriendRequest(
-    @CurrentUser() currentUser: IUserPayload,
+    currentUser: IUserPayload,
     friendRequestId: string,
   ) {
-    const friendRequest =
-      await this.friendRequestModel.findById(friendRequestId);
+    const currentUserId: string = currentUser._id;
+    const friendRequest = await this.friendRequestRepository.findOne({
+      where: { id: friendRequestId },
+      relations: ['sender', 'receiver'],
+    });
 
     if (!friendRequest) {
       throw new NotFoundException('Friend request not found');
@@ -190,25 +215,45 @@ export class FriendService {
       throw new BadRequestException('Request already handled');
     }
 
-    if (currentUser._id !== friendRequest.receiver._id.toString()) {
+    const receiverId = friendRequest.receiver?.id;
+    if (typeof receiverId !== 'string') {
+      throw new BadRequestException(
+        'Friend request receiver identifier is invalid',
+      );
+    }
+    const receiverIdValue = receiverId;
+    if (currentUserId !== receiverIdValue) {
       throw new ForbiddenException();
     }
 
     friendRequest.status = 'reject';
-    await friendRequest.save();
+    await this.friendRequestRepository.save(friendRequest);
+
+    const senderId = friendRequest.sender?.id;
+    if (typeof senderId !== 'string') {
+      throw new BadRequestException(
+        'Friend request sender identifier is invalid',
+      );
+    }
+    const senderIdValue = senderId;
+
+    const friendRequestIdValue = friendRequest.id;
+    if (typeof friendRequestIdValue !== 'string') {
+      throw new BadRequestException('Friend request identifier is invalid');
+    }
 
     this.friendGateway.handleRejectRequest(
-      friendRequest.sender._id.toString(),
-      friendRequestId,
-      currentUser._id,
+      senderIdValue,
+      friendRequestIdValue,
+      currentUserId,
     );
   }
 
   async findOne(id: string) {
-    const friend = await this.friendRequestModel
-      .findById(id)
-      .populate('sender', 'name email avatar')
-      .populate('receiver', 'name email avatar');
+    const friend = await this.friendRequestRepository.findOne({
+      where: { id },
+      relations: ['sender', 'receiver'],
+    });
 
     if (!friend) throw new NotFoundException('Friend request not found');
 
@@ -216,37 +261,47 @@ export class FriendService {
   }
 
   getCurrentRequestPending(currentUser: IUserPayload) {
-    return this.friendRequestModel
-      .find({
-        receiver: currentUser._id,
+    const currentUserId: string = currentUser._id;
+    return this.friendRequestRepository.find({
+      where: {
+        receiver: { id: currentUserId },
         status: 'pending',
-      })
-      .populate('sender', 'name email avatar coverPhoto')
-      .populate('receiver', 'name email avatar coverPhoto');
+      },
+      relations: ['sender', 'receiver'],
+    });
   }
 
   getCurrentFriends(currentUser: IUserPayload) {
-    return this.userService.getFriends(currentUser._id);
+    const currentUserId: string = currentUser._id;
+    return this.userService.getFriends(currentUserId);
   }
 
-  async remove(@CurrentUser() currentUser: IUserPayload, receiverId: string) {
+  async remove(currentUser: IUserPayload, receiverId: string) {
+    const currentUserId: string = currentUser._id;
     const receiver = await this.userService.findOne(receiverId);
+    const receiverIdValue: string = receiver.id;
 
-    const friendRequest = await this.friendRequestModel.findOne({
-      sender: currentUser._id,
-      receiver: receiver._id,
-      status: 'pending',
+    const friendRequest = await this.friendRequestRepository.findOne({
+      where: {
+        sender: { id: currentUserId },
+        receiver: { id: receiverIdValue },
+        status: 'pending',
+      },
+      relations: ['sender', 'receiver'],
     });
 
     if (!friendRequest)
       throw new NotFoundException('Friend request does not exist');
 
-    await friendRequest.deleteOne();
+    await this.friendRequestRepository.delete(friendRequest.id);
+
+    const senderIdValue: string = friendRequest.sender.id;
+    const friendRequestIdValue: string = friendRequest.id;
 
     this.friendGateway.handleCancelRequest(
-      receiverId,
-      friendRequest.sender._id.toString(),
-      friendRequest._id.toString(),
+      receiverIdValue,
+      senderIdValue,
+      friendRequestIdValue,
     );
   }
 }

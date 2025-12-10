@@ -1,14 +1,14 @@
-import { IsMongoId, IsNotEmpty, IsOptional } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsUUID } from 'class-validator';
 
 export class CreateCommentDto {
   @IsNotEmpty()
-  @IsMongoId()
+  @IsUUID()
   postId: string;
   @IsOptional()
-  @IsMongoId()
+  @IsUUID()
   parentCommentId: string | null;
   @IsOptional()
-  @IsMongoId()
+  @IsUUID()
   replyToUserId: string | null;
   @IsNotEmpty()
   content: string;

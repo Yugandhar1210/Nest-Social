@@ -5,10 +5,10 @@ import {
 } from '@nestjs/common';
 import { UpdateMessageDto } from './dto/update-message.dto';
 import { SendMessageDto } from './dto/send-message.dto';
-import { InjectModel } from '@nestjs/mongoose';
-import { Message } from './schemas/message.schema';
-import { Model } from 'mongoose';
-import { ConversationService } from 'src/conversation/conversation.service';
+import { InjectRepository } from '@nestjs/typeorm';
+import { LessThan, Repository } from 'typeorm';
+import { MessageEntity } from './entities/message.entity';
+import { ConversationEntity } from 'src/conversation/entities/conversation.entity';
 import { UserService } from 'src/user/user.service';
 import { MessageGateway } from './message.gateway';
 import { plainToInstance } from 'class-transformer';
@@ -18,30 +18,30 @@ import { ResponseUserDto } from 'src/user/dto/response-user.dto';
 @Injectable()
 export class MessageService {
   constructor(
-    @InjectModel(Message.name)
-    private messageModel: Model<Message>,
-    private conversationService: ConversationService,
-    private userService: UserService,
-    private messageGateway: MessageGateway,
+    @InjectRepository(MessageEntity)
+    private readonly messageRepository: Repository<MessageEntity>,
+    @InjectRepository(ConversationEntity)
+    private readonly conversationRepository: Repository<ConversationEntity>,
+    private readonly userService: UserService,
+    private readonly messageGateway: MessageGateway,
   ) {}
 
   async getAllMessages(conversationId: string, limit: number, cursor: string) {
-    const query: Record<string, any> = {
-      conversation: conversationId,
+    const where: Record<string, any> = {
+      conversation: { id: conversationId },
+      isDelete: false,
     };
 
     if (cursor) {
-      // query.createdAt = { $gt: new Date(cursor) };
-      query.createdAt = { $lt: new Date(cursor) };
+      where.createdAt = LessThan(new Date(cursor));
     }
 
-    const messages = await this.messageModel
-      .find(query)
-      // .sort({ createdAt: 1 }) // old -> new -> top -> bottom
-      .sort({ createdAt: -1 }) // new → old
-      .limit(limit + 1)
-      .populate('sender', 'name avatar')
-      .populate('seenBy', 'name avatar');
+    const messages = await this.messageRepository.find({
+      where,
+      relations: ['sender', 'seenBy', 'conversation'],
+      order: { createdAt: 'DESC' },
+      take: limit + 1,
+    });
 
     const hasNextPage = messages.length > limit;
     const items = hasNextPage ? messages.slice(0, limit) : messages;
@@ -53,44 +53,16 @@ export class MessageService {
     };
   }
 
-  async getAllMessagesV2(
-    conversationId: string,
-    limit: number,
-    cursor: string,
-  ) {
-    const query: Record<string, any> = {
-      conversation: conversationId,
-    };
-
-    if (cursor) {
-      // query.createdAt = { $gt: new Date(cursor) };
-      query.createdAt = { $lt: new Date(cursor) };
-    }
-
-    const messages = await this.messageModel
-      .find(query)
-      // .sort({ createdAt: 1 })
-      .sort({ createdAt: -1 }) // new → old
-      .limit(limit + 1)
-      .populate('sender', 'name avatar')
-      .populate('seenBy', 'name avatar');
-
-    const hasNextPage = messages.length > limit;
-    const items = hasNextPage ? messages.slice(0, limit) : messages;
-
-    return {
-      items,
-      hasNextPage,
-      cursor: hasNextPage ? items[items.length - 1].createdAt : null,
-    };
+  getAllMessagesV2(conversationId: string, limit: number, cursor: string) {
+    return this.getAllMessages(conversationId, limit, cursor);
   }
 
   async findOne(id: string) {
-    const message = await this.messageModel.findOne({
-      _id: id,
-      isDelete: false,
-    });
-    if (!message) throw new NotFoundException('Message not found');
+    const message = await this.getMessageWithRelationsOrFail(id);
+
+    if (message.isDelete) {
+      throw new NotFoundException('Message not found');
+    }
 
     return message;
   }
@@ -100,41 +72,52 @@ export class MessageService {
     sendMessageDto: SendMessageDto,
     currentUser: IUserPayload,
   ) {
-    const { text, mediaFiles } = sendMessageDto;
-
-    const message = new this.messageModel({
-      conversation: conversationId,
-      sender: currentUser._id,
-      text,
-      mediaFiles,
-      seenBy: [currentUser._id],
+    const conversation = await this.conversationRepository.findOne({
+      where: { id: conversationId },
+      relations: ['participants'],
     });
 
-    const savedMessage = await message.save();
+    if (!conversation) {
+      throw new NotFoundException('Conversation not found');
+    }
 
-    // Update last message in conversation
-    await this.conversationService.updateLastMessage(
-      conversationId,
-      savedMessage._id.toString(),
+    const isParticipant = conversation.participants.some(
+      (participant) => participant.id === currentUser._id,
     );
 
-    await this.conversationService.updateLastMessageAt(
-      conversationId,
-      savedMessage,
+    if (!isParticipant) {
+      throw new ForbiddenException('You are not part of this conversation');
+    }
+
+    const sender = await this.userService.findOne(currentUser._id);
+
+    const message = this.messageRepository.create({
+      conversation,
+      sender,
+      text: sendMessageDto.text ?? null,
+      mediaFiles: sendMessageDto.mediaFiles ?? null,
+      seenBy: [sender],
+    });
+
+    const savedMessage = await this.messageRepository.save(message);
+
+    await this.conversationRepository.save({
+      id: conversation.id,
+      lastMessage: savedMessage,
+      lastMessageAt: savedMessage.createdAt,
+    });
+
+    const newMessage = await this.getMessageWithRelationsOrFail(
+      savedMessage.id,
     );
 
-    const newMessage = await this.messageModel
-      .findById(savedMessage._id)
-      .populate('sender', 'name avatar')
-      .populate('seenBy', 'name avatar');
-
-    // convert savedMessage into ResponseMessageDto
     const responseMessage = plainToInstance(ResponseMessageDto, newMessage, {
       excludeExtraneousValues: true,
     });
 
-    // TODO: Real time
     this.messageGateway.handleNewMessage(conversationId, responseMessage);
+
+    return newMessage;
   }
 
   async update(
@@ -142,127 +125,104 @@ export class MessageService {
     updateMessageDto: UpdateMessageDto,
     currentUser: IUserPayload,
   ) {
-    const { text, mediaFiles } = updateMessageDto;
-
     const message = await this.findOne(id);
 
-    if (message.sender._id.toString() !== currentUser._id) {
+    if (message.sender.id !== currentUser._id) {
       throw new ForbiddenException();
     }
 
-    message.text = text || message.text;
-    message.mediaFiles = mediaFiles || message.mediaFiles;
+    if (typeof updateMessageDto.text !== 'undefined') {
+      message.text = updateMessageDto.text;
+    }
 
-    await message.save();
+    if (typeof updateMessageDto.mediaFiles !== 'undefined') {
+      message.mediaFiles = updateMessageDto.mediaFiles;
+    }
 
-    // this.messageGateway.handleUpdateMessageV2({
-    //   _id: message._id,
-    //   conversationId: message.conversation._id,
-    //   text: message.text,
-    //   mediaFiles: message.mediaFiles,
-    // });
+    await this.messageRepository.save(message);
 
-    const newMessage = await this.messageModel
-      .findById(message._id)
-      .populate('sender', 'name avatar')
-      .populate('seenBy', 'name avatar');
+    const updatedMessage = await this.getMessageWithRelationsOrFail(id);
 
-    // convert savedMessage into ResponseMessageDto
-    const responseMessage = plainToInstance(ResponseMessageDto, newMessage, {
-      excludeExtraneousValues: true,
-    });
+    const responseMessage = plainToInstance(
+      ResponseMessageDto,
+      updatedMessage,
+      {
+        excludeExtraneousValues: true,
+      },
+    );
 
-    // TODO: Real time
     this.messageGateway.handleUpdateMessage(
-      message.conversation._id.toString(),
+      updatedMessage.conversation.id,
       responseMessage,
     );
+
+    return updatedMessage;
   }
 
   async remove(id: string, currentUser: IUserPayload) {
     const message = await this.findOne(id);
 
-    if (message.sender._id.toString() !== currentUser._id) {
+    if (message.sender.id !== currentUser._id) {
       throw new ForbiddenException();
     }
 
     message.isDelete = true;
-    await message.save();
+    await this.messageRepository.save(message);
 
     this.messageGateway.handleRemoveMessage(
-      message.conversation._id.toString(),
-      message._id.toString(),
+      message.conversation.id,
+      message.id,
     );
+
+    return message;
   }
 
-  // async markSeenMessage(id: string, currentUser: IUserPayload) {
-  //   const message = await this.findOne(id);
-
-  //   const alreadySeen = message.seenBy.some(
-  //     (u) => u._id.toString() === currentUser._id,
-  //   );
-
-  //   if (!alreadySeen) {
-  //     const user = await this.userService.findOne(currentUser._id);
-  //     message.seenBy.push(user);
-  //     await message.save();
-
-  //     const responseUserDto = plainToInstance(ResponseUserDto, user, {
-  //       excludeExtraneousValues: true,
-  //     });
-
-  //     this.messageGateway.handleSeenMessage(
-  //       message.conversation._id.toString(),
-  //       message._id.toString(),
-  //       {
-  //         seenById: responseUserDto._id,
-  //         seenByName: responseUserDto.name,
-  //         seenByAvatarUrl: responseUserDto.avatarUrl,
-  //       },
-  //     );
-  //   }
-  // }
-
   async markSeenMessage(id: string, currentUser: IUserPayload) {
-    const userId = currentUser._id;
+    const message = await this.messageRepository.findOne({
+      where: { id },
+      relations: ['seenBy', 'conversation'],
+    });
 
-    // Update the message by adding the user to `seenBy` if not already present
-    const message = await this.messageModel
-      .findOneAndUpdate(
-        { _id: id },
-        { $addToSet: { seenBy: userId } }, // ensures no duplicates
-        { new: true }, // return the updated document
-      )
-      .populate('seenBy') // optional: if you need to inspect or return seenBy
-      .populate('conversation');
-
-    if (!message) {
+    if (!message || message.isDelete) {
       throw new NotFoundException('Message not found');
     }
 
-    // Check if the user was just added to seenBy
-    const wasJustAdded = message.seenBy.some(
-      (user: any) => user._id.toString() === userId.toString(),
+    const alreadySeen = message.seenBy.some(
+      (user) => user.id === currentUser._id,
     );
 
-    // If user was already in seenBy before, skip further processing
-    if (!wasJustAdded) return;
+    if (alreadySeen) {
+      return message;
+    }
 
-    // DTO
-    const user = await this.userService.findOne(userId);
+    const user = await this.userService.findOne(currentUser._id);
+    message.seenBy = [...message.seenBy, user];
+
+    await this.messageRepository.save(message);
 
     const responseUserDto = plainToInstance(ResponseUserDto, user, {
       excludeExtraneousValues: true,
     });
 
-    this.messageGateway.handleSeenMessage(
-      message.conversation._id.toString(),
-      message._id.toString(),
-      {
-        seenById: responseUserDto._id,
-        seenByName: responseUserDto.name,
-        seenByAvatarUrl: responseUserDto.avatarUrl,
-      },
-    );
+    this.messageGateway.handleSeenMessage(message.conversation.id, message.id, {
+      seenById: responseUserDto._id,
+      seenByName: responseUserDto.name,
+      seenByAvatarUrl: responseUserDto.avatarUrl,
+    });
+
+    return message;
+  }
+
+  private async getMessageWithRelationsOrFail(id: string) {
+    const message = await this.messageRepository.findOne({
+      where: { id },
+      relations: ['sender', 'seenBy', 'conversation'],
+    });
+
+    if (!message) {
+      throw new NotFoundException('Message not found');
+    }
+
+    return message;
   }
 }

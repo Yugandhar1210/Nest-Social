@@ -1,19 +1,13 @@
 import { Global, Module } from '@nestjs/common';
 import { ResourceService } from './resource.service';
-import { MongooseModule } from '@nestjs/mongoose';
-import { Post, PostSchema } from 'src/post/schemas/post.schema';
-import { User, UserSchema } from 'src/user/schemas/user.schema';
-import { Comment, CommentSchema } from 'src/comment/schemas/comment.schema';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { PostEntity } from 'src/post/entities/post.entity';
+import { UserEntity } from 'src/user/entities/user.entity';
+import { CommentEntity } from 'src/comment/entities/comment.entity';
 
 @Global()
 @Module({
-  imports: [
-    MongooseModule.forFeature([
-      { name: Post.name, schema: PostSchema },
-      { name: User.name, schema: UserSchema },
-      { name: Comment.name, schema: CommentSchema },
-    ]),
-  ],
+  imports: [TypeOrmModule.forFeature([PostEntity, UserEntity, CommentEntity])],
   providers: [ResourceService],
   exports: [ResourceService],
 })

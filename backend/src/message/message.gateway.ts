@@ -10,6 +10,8 @@ import {
 import { Server, Socket } from 'socket.io';
 import { ResponseMessageDto } from './dto/response-message.dto';
 
+type UpdateMessagePayload = ResponseMessageDto & { conversationId: string };
+
 @WebSocketGateway({ cors: { origin: '*' } })
 export class MessageGateway
   implements OnGatewayConnection, OnGatewayDisconnect
@@ -43,7 +45,7 @@ export class MessageGateway
     this.server.to(conversationId).emit('update_message', data);
   }
 
-  handleUpdateMessageV2(data: any) {
+  handleUpdateMessageV2(data: UpdateMessagePayload) {
     console.log('check data from socket', data);
 
     this.server.to(data.conversationId).emit('update_message', data);

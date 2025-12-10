@@ -1,6 +1,8 @@
 import { Transform } from 'class-transformer';
 
 export const ObjectId = () => {
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-  return Transform((value) => value.obj._id.toString());
+  return Transform(({ obj }) => {
+    const identifier = obj?.id ?? obj?._id;
+    return identifier ? identifier.toString() : identifier;
+  });
 };

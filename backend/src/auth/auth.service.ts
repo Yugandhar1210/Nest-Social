@@ -4,20 +4,21 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { SignUpDto } from './dto/sign-up.dto';
-import { InjectModel } from '@nestjs/mongoose';
-import { User } from 'src/user/schemas/user.schema';
-import { Model } from 'mongoose';
 import * as bcrypt from 'bcrypt';
 import { JwtService } from '@nestjs/jwt';
 import { SignInDto } from './dto/sign-in.dto';
 import { UserService } from 'src/user/user.service';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { UserEntity } from 'src/user/entities/user.entity';
 
 const SALT = 10;
 
 @Injectable()
 export class AuthService {
   constructor(
-    @InjectModel(User.name) private userModel: Model<User>,
+    @InjectRepository(UserEntity)
+    private readonly userRepository: Repository<UserEntity>,
     private jwtService: JwtService,
     private userService: UserService,
   ) {}
@@ -25,7 +26,9 @@ export class AuthService {
   async signUp(signUpDto: SignUpDto) {
     const { email, name, password } = signUpDto;
 
-    const userByEmail = await this.userModel.findOne({ email });
+    const userByEmail = await this.userRepository.findOne({
+      where: { email },
+    });
     if (userByEmail) {
       throw new BadRequestException('Email already in use!');
     }
@@ -33,22 +36,39 @@ export class AuthService {
     // Create a new user
     const hashedPassword = await bcrypt.hash(password, SALT);
 
-    const user = new this.userModel({ email, name, password: hashedPassword });
+    const user = this.userRepository.create({
+      email,
+      name,
+      password: hashedPassword,
+    });
 
-    const savedUser = await user.save();
+    const savedUser = await this.userRepository.save(user);
+    const savedUserId = this.ensureString(
+      savedUser.id,
+      'User identifier is invalid',
+    );
+    const savedUserName = this.ensureString(
+      savedUser.name,
+      'User name is invalid',
+    );
+    const savedUserEmail = this.ensureString(
+      savedUser.email,
+      'User email is invalid',
+    );
+
+    const savedUserRole = savedUser.role;
+    const savedUserIsActive = savedUser.isActive;
 
     // Generate JWT
     const payload = {
-      _id: savedUser._id,
-      name: savedUser.name,
-      email: savedUser.email,
-      role: savedUser.role,
-      isActive: savedUser.isActive,
+      _id: savedUserId,
+      name: savedUserName,
+      email: savedUserEmail,
+      role: savedUserRole,
+      isActive: savedUserIsActive,
     };
     const accessToken = await this.jwtService.signAsync(payload);
-    const responseUser = await this.userService.getCurrentUser(
-      user._id.toString(),
-    );
+    const responseUser = await this.userService.getCurrentUser(savedUserId);
 
     return { user: responseUser, accessToken };
   }
@@ -56,7 +76,7 @@ export class AuthService {
   async signIn(signInDto: SignInDto) {
     const { email, password } = signInDto;
     // 1) Find user by email
-    const user = await this.userModel.findOne({ email });
+    const user = await this.userRepository.findOne({ where: { email } });
     if (!user) {
       throw new NotFoundException('Bad Credentials');
     }
@@ -66,23 +86,31 @@ export class AuthService {
     }
 
     // 2) Check for password
-    const isMatch = await bcrypt.compare(password, user.password);
+    const storedPassword = this.ensureString(
+      user.password,
+      'User password is invalid',
+    );
+    const isMatch = await bcrypt.compare(password, storedPassword);
     if (!isMatch) {
       throw new NotFoundException('Bad Credentials');
     }
     // 3) Generate JWT
     // Generate JWT
+    const userId = this.ensureString(user.id, 'User identifier is invalid');
+    const userName = this.ensureString(user.name, 'User name is invalid');
+    const userEmail = this.ensureString(user.email, 'User email is invalid');
+
+    const userRole = user.role;
+    const userIsActive = user.isActive;
     const payload = {
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      isActive: user.isActive,
+      _id: userId,
+      name: userName,
+      email: userEmail,
+      role: userRole,
+      isActive: userIsActive,
     };
     const accessToken = await this.jwtService.signAsync(payload);
-    const responseUser = await this.userService.getCurrentUser(
-      user._id.toString(),
-    );
+    const responseUser = await this.userService.getCurrentUser(userId);
 
     return { user: responseUser, accessToken };
   }
@@ -97,5 +125,13 @@ export class AuthService {
 
   remove(id: number) {
     return `This action removes a #${id} auth`;
+  }
+
+  private ensureString(value: unknown, errorMessage: string): string {
+    if (typeof value === 'string') {
+      return value;
+    }
+
+    throw new BadRequestException(errorMessage);
   }
 }

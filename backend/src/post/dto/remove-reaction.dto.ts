@@ -1,7 +1,7 @@
-import { IsMongoId, IsNotEmpty } from 'class-validator';
+import { IsNotEmpty, IsUUID } from 'class-validator';
 
 export class RemoveReactionDto {
   @IsNotEmpty()
-  @IsMongoId()
+  @IsUUID()
   postId: string;
 }

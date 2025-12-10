@@ -1,19 +1,15 @@
 import { Module } from '@nestjs/common';
 import { FriendService } from './friend.service';
 import { FriendController } from './friend.controller';
-import { MongooseModule } from '@nestjs/mongoose';
-import {
-  FriendRequest,
-  FriendRequestSchema,
-} from './schemas/friend-request.schemas';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { FriendRequestEntity } from './entities/friend-request.entity';
 import { UserModule } from 'src/user/user.module';
 import { FriendGateway } from './friend.gateway';
+import { UserEntity } from 'src/user/entities/user.entity';
 
 @Module({
   imports: [
-    MongooseModule.forFeature([
-      { name: FriendRequest.name, schema: FriendRequestSchema },
-    ]),
+    TypeOrmModule.forFeature([FriendRequestEntity, UserEntity]),
     UserModule,
   ],
   controllers: [FriendController],

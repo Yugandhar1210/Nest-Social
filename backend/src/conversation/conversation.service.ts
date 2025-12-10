@@ -4,23 +4,25 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { CreateGroupConversationDto } from './dto/create-conversation.dto';
 import { UpdateConversationDto } from './dto/update-conversation.dto';
 import { CreatePrivateConversationDto } from './dto/create-private-conversation.dto';
-import { InjectModel } from '@nestjs/mongoose';
-import { Conversation } from './schemas/conversation.schema';
-import { Model } from 'mongoose';
+import { ConversationEntity } from './entities/conversation.entity';
 import { AddParticipantsDto } from './dto/add-participants.dto';
 import { UserService } from 'src/user/user.service';
-import { UserDocument } from 'src/user/schemas/user.schema';
-import { MessageDocument } from 'src/message/schemas/message.schema';
+import { MessageEntity } from 'src/message/entities/message.entity';
+import { UserEntity } from 'src/user/entities/user.entity';
 
 @Injectable()
 export class ConversationService {
   constructor(
-    @InjectModel(Conversation.name)
-    private conversationModel: Model<Conversation>,
-    private userService: UserService,
+    @InjectRepository(ConversationEntity)
+    private readonly conversationRepository: Repository<ConversationEntity>,
+    @InjectRepository(MessageEntity)
+    private readonly messageRepository: Repository<MessageEntity>,
+    private readonly userService: UserService,
   ) {}
 
   async createPrivate(
@@ -28,98 +30,147 @@ export class ConversationService {
     currentUser: IUserPayload,
   ) {
     const { participantId } = createPrivateConversationDto;
+    const currentUserId = currentUser._id;
 
-    const existingConversation = await this.conversationModel
-      .findOne({
-        isGroup: false,
-        participants: { $all: [currentUser._id, participantId] },
-      })
-      .populate('participants', 'name email avatar');
+    const existingConversation = await this.conversationRepository
+      .createQueryBuilder('conversation')
+      .innerJoin(
+        'conversation.participants',
+        'currentParticipant',
+        'currentParticipant.id = :currentUserId',
+        { currentUserId },
+      )
+      .innerJoin(
+        'conversation.participants',
+        'targetParticipant',
+        'targetParticipant.id = :participantId',
+        { participantId },
+      )
+      .leftJoinAndSelect('conversation.participants', 'participants')
+      .leftJoinAndSelect('conversation.groupOwner', 'groupOwner')
+      .leftJoinAndSelect('conversation.lastMessage', 'lastMessage')
+      .leftJoinAndSelect('lastMessage.sender', 'lastMessageSender')
+      .leftJoinAndSelect('lastMessage.seenBy', 'lastMessageSeenBy')
+      .where('conversation.isGroup = :isGroup', { isGroup: false })
+      .getOne();
 
-    if (existingConversation) return existingConversation;
+    if (existingConversation) {
+      return this.toView(existingConversation, currentUserId);
+    }
 
-    const conversation = new this.conversationModel({
+    const [currentUserEntity, participant] = await Promise.all([
+      this.userService.findOne(currentUserId),
+      this.userService.findOne(participantId),
+    ]);
+
+    const conversation = this.conversationRepository.create({
       isGroup: false,
-      participants: [currentUser._id, participantId],
+      participants: [currentUserEntity, participant],
     });
 
-    return conversation.save();
+    const savedConversation =
+      await this.conversationRepository.save(conversation);
+    const reloadedConversation = await this.getConversationWithRelations(
+      savedConversation.id,
+    );
+
+    if (!reloadedConversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+
+    return this.toView(reloadedConversation, currentUserId);
   }
 
-  createGroup(
+  async createGroup(
     createGroupConversationDto: CreateGroupConversationDto,
     currentUser: IUserPayload,
   ) {
     const { groupAvatar, groupName, participantIds } =
       createGroupConversationDto;
+    const currentUserId = currentUser._id;
 
-    const conversation = new this.conversationModel({
+    const uniqueParticipantIds = Array.from(
+      new Set<string>([currentUserId, ...participantIds]),
+    );
+
+    const participants = await Promise.all(
+      uniqueParticipantIds.map((participantId) =>
+        this.userService.findOne(participantId),
+      ),
+    );
+
+    const conversation = this.conversationRepository.create({
       isGroup: true,
-      participants: [currentUser._id, ...participantIds],
-      groupName,
-      groupAvatar,
-      groupOwner: currentUser._id,
+      participants,
+      groupName: groupName ?? null,
+      groupAvatar: groupAvatar ?? null,
+      groupOwner:
+        participants.find((user) => user.id === currentUserId) ?? null,
     });
 
-    return conversation.save();
+    const savedConversation =
+      await this.conversationRepository.save(conversation);
+    const reloadedConversation = await this.getConversationWithRelations(
+      savedConversation.id,
+    );
+
+    if (!reloadedConversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+
+    return this.toView(reloadedConversation, currentUserId);
   }
 
   async findAll(currentUser: IUserPayload, limit: number, cursor: string) {
-    const query: Record<string, any> = {
-      participants: { $in: [currentUser._id] },
-    };
+    const currentUserId = currentUser._id;
+
+    const qb = this.conversationRepository
+      .createQueryBuilder('conversation')
+      .innerJoin(
+        'conversation.participants',
+        'currentParticipant',
+        'currentParticipant.id = :currentUserId',
+        { currentUserId },
+      )
+      .leftJoinAndSelect('conversation.participants', 'participants')
+      .leftJoinAndSelect('conversation.groupOwner', 'groupOwner')
+      .leftJoinAndSelect('conversation.lastMessage', 'lastMessage')
+      .leftJoinAndSelect('lastMessage.sender', 'lastMessageSender')
+      .leftJoinAndSelect('lastMessage.seenBy', 'lastMessageSeenBy')
+      .orderBy('conversation.lastMessageAt', 'DESC', 'NULLS LAST')
+      .addOrderBy('conversation.updatedAt', 'DESC');
 
     if (cursor) {
-      query.lastMessageAt = { $lt: new Date(cursor) };
+      qb.andWhere('conversation.lastMessageAt < :cursor', {
+        cursor: new Date(cursor),
+      });
     }
 
-    const conversations = await this.conversationModel
-      .find(query)
-      .populate('lastMessage')
-      .sort({ lastMessageAt: -1 })
-      .limit(limit + 1)
-      .populate('groupOwner', 'email name')
-      .populate('participants', 'name email avatar')
-      // .populate('lastMessage', 'text sender')
-      .populate({
-        path: 'lastMessage',
-        populate: {
-          path: 'sender',
-          select: 'name _id',
-        },
-      })
-      .lean();
-
+    const conversations = await qb.take(limit + 1).getMany();
     const hasNextPage = conversations.length > limit;
-    const items = hasNextPage ? conversations.slice(0, limit) : conversations;
+    const sliced = hasNextPage ? conversations.slice(0, limit) : conversations;
 
-    const resultItems = items.map((conversation) => {
-      const seenBy = conversation.lastMessage?.seenBy || [];
-      const isLastMessageSeen = seenBy.some(
-        (userId: any) => userId.toString() === currentUser._id.toString(),
-      );
+    const items = sliced.map((conversation) =>
+      this.toView(conversation, currentUserId),
+    );
 
-      return {
-        ...conversation,
-        isLastMessageSeen,
-      };
-    });
+    const cursorValue = hasNextPage
+      ? (sliced[sliced.length - 1].updatedAt ?? null)
+      : null;
 
     return {
-      items: resultItems,
+      items,
       hasNextPage,
-      cursor: hasNextPage ? items[items.length - 1].updatedAt : null,
+      cursor: cursorValue,
     };
   }
 
-  async findOne(id: string) {
-    const conversation = await this.conversationModel
-      .findById(id)
-      .populate('participants');
+  async findOne(id: string, currentUser?: IUserPayload) {
+    const conversation = await this.getConversationWithRelations(id);
 
     if (!conversation) throw new NotFoundException('Conversation not found');
 
-    return conversation;
+    return this.toView(conversation, currentUser?._id);
   }
 
   async update(
@@ -127,17 +178,36 @@ export class ConversationService {
     updateConversationDto: UpdateConversationDto,
     currentUser: IUserPayload,
   ) {
-    const { groupName, groupAvatar } = updateConversationDto;
+    const conversation = await this.getConversationWithRelations(id);
+    if (!conversation) {
+      throw new NotFoundException('Conversation not found');
+    }
 
-    const conversation = await this.conversationModel.findById(id);
-    if (!conversation) throw new NotFoundException('Conversation not found');
-    if (currentUser._id !== conversation.groupOwner?._id.toString()) {
+    if (
+      conversation.groupOwner &&
+      conversation.groupOwner.id !== currentUser._id
+    ) {
       throw new ForbiddenException();
     }
 
-    conversation.groupAvatar = groupAvatar || conversation.groupAvatar;
-    conversation.groupName = groupName || conversation.groupName;
-    await conversation.save();
+    const { groupName, groupAvatar } = updateConversationDto;
+
+    if (typeof groupName !== 'undefined') {
+      conversation.groupName = groupName;
+    }
+
+    if (typeof groupAvatar !== 'undefined') {
+      conversation.groupAvatar = groupAvatar;
+    }
+
+    await this.conversationRepository.save(conversation);
+
+    const reloadedConversation = await this.getConversationWithRelations(id);
+    if (!reloadedConversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+
+    return this.toView(reloadedConversation, currentUser._id);
   }
 
   async addParticipants(
@@ -145,33 +215,41 @@ export class ConversationService {
     addParticipantsDto: AddParticipantsDto,
     currentUser: IUserPayload,
   ) {
-    const { participantIds } = addParticipantsDto;
-
-    const conversation = await this.conversationModel.findById(id);
+    const conversation = await this.getConversationWithRelations(id);
     if (!conversation || !conversation.isGroup) {
       throw new NotFoundException('Conversation not found');
     }
 
-    if (conversation.groupOwner?._id?.toString() !== currentUser._id) {
+    if (
+      !conversation.groupOwner ||
+      conversation.groupOwner.id !== currentUser._id
+    ) {
       throw new ForbiddenException();
     }
 
-    const existingParticipantIds = conversation.participants.map((p) =>
-      p._id.toString(),
-    );
+    const existingIds = new Set(conversation.participants.map((p) => p.id));
+    const newParticipants: UserEntity[] = [];
 
-    const participants: UserDocument[] = [];
-
-    for (const participantId of participantIds) {
-      if (!existingParticipantIds.includes(participantId)) {
+    for (const participantId of addParticipantsDto.participantIds) {
+      if (!existingIds.has(participantId)) {
         const user = await this.userService.findOne(participantId);
-        participants.push(user);
+        newParticipants.push(user);
+        existingIds.add(user.id);
       }
     }
 
-    conversation.participants = [...conversation.participants, ...participants];
+    conversation.participants = [
+      ...conversation.participants,
+      ...newParticipants,
+    ];
+    await this.conversationRepository.save(conversation);
 
-    await conversation.save();
+    const reloadedConversation = await this.getConversationWithRelations(id);
+    if (!reloadedConversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+
+    return this.toView(reloadedConversation, currentUser._id);
   }
 
   async removeParticipants(
@@ -179,59 +257,113 @@ export class ConversationService {
     removeParticipantsDto: AddParticipantsDto,
     currentUser: IUserPayload,
   ) {
-    const { participantIds } = removeParticipantsDto;
-
-    const conversation = await this.conversationModel.findById(id);
+    const conversation = await this.getConversationWithRelations(id);
     if (!conversation || !conversation.isGroup) {
       throw new NotFoundException('Conversation not found');
     }
 
-    if (conversation.groupOwner?._id?.toString() !== currentUser._id) {
-      throw new ForbiddenException();
-    }
-
-    if (participantIds.includes(currentUser._id)) {
-      throw new BadRequestException('Cannot remove owner');
-    }
-
-    const filteredParticipants = conversation.participants.filter(
-      (p) => !participantIds.includes(p._id.toString()),
-    );
-
-    conversation.participants = filteredParticipants;
-    await conversation.save();
-  }
-
-  async remove(id: string, currentUser: IUserPayload) {
-    const conversation = await this.conversationModel.findById(id);
-    if (!conversation) {
-      throw new NotFoundException('Conversation not found');
-    }
-
     if (
-      conversation.isGroup &&
-      conversation.groupOwner?._id?.toString() !== currentUser._id
+      !conversation.groupOwner ||
+      conversation.groupOwner.id !== currentUser._id
     ) {
       throw new ForbiddenException();
     }
 
-    await conversation.deleteOne();
+    if (removeParticipantsDto.participantIds.includes(currentUser._id)) {
+      throw new BadRequestException('Cannot remove owner');
+    }
+
+    const removalSet = new Set(removeParticipantsDto.participantIds);
+    conversation.participants = conversation.participants.filter(
+      (participant) => !removalSet.has(participant.id),
+    );
+
+    await this.conversationRepository.save(conversation);
+
+    const reloadedConversation = await this.getConversationWithRelations(id);
+    if (!reloadedConversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+
+    return this.toView(reloadedConversation, currentUser._id);
+  }
+
+  async remove(id: string, currentUser: IUserPayload) {
+    const conversation = await this.conversationRepository.findOne({
+      where: { id },
+      relations: ['participants', 'groupOwner'],
+    });
+
+    if (!conversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+
+    const isParticipant = conversation.participants.some(
+      (participant) => participant.id === currentUser._id,
+    );
+
+    if (!isParticipant) {
+      throw new ForbiddenException();
+    }
+
+    if (
+      conversation.isGroup &&
+      conversation.groupOwner &&
+      conversation.groupOwner.id !== currentUser._id
+    ) {
+      throw new ForbiddenException();
+    }
+
+    await this.conversationRepository.remove(conversation);
   }
 
   async updateLastMessage(id: string, messageId: string) {
-    const conversation = await this.conversationModel.findByIdAndUpdate(
-      id,
-      { lastMessage: messageId },
-      { new: true },
-    );
+    const conversation = await this.conversationRepository.findOne({
+      where: { id },
+    });
 
-    if (!conversation) throw new NotFoundException('Conversation not found');
+    if (!conversation) {
+      throw new NotFoundException('Conversation not found');
+    }
+
+    const message = await this.messageRepository.findOne({
+      where: { id: messageId },
+    });
+
+    if (!message) {
+      throw new NotFoundException('Message not found');
+    }
+
+    conversation.lastMessage = message;
+    conversation.lastMessageAt = message.createdAt;
+
+    await this.conversationRepository.save(conversation);
   }
 
-  async updateLastMessageAt(conversationId: string, message: MessageDocument) {
-    await this.conversationModel.findByIdAndUpdate(conversationId, {
-      lastMessage: message._id,
-      lastMessageAt: message.createdAt,
+  private async getConversationWithRelations(id: string) {
+    return this.conversationRepository.findOne({
+      where: { id },
+      relations: [
+        'participants',
+        'groupOwner',
+        'lastMessage',
+        'lastMessage.sender',
+        'lastMessage.seenBy',
+      ],
     });
+  }
+
+  private toView(
+    conversation: ConversationEntity,
+    currentUserId?: string,
+  ): ConversationEntity & { isLastMessageSeen: boolean } {
+    const seenByIds =
+      conversation.lastMessage?.seenBy?.map((user) => user.id) ?? [];
+
+    const isLastMessageSeen = currentUserId
+      ? !conversation.lastMessage || seenByIds.includes(currentUserId)
+      : false;
+
+    return Object.assign({}, conversation, { isLastMessageSeen });
   }
 }

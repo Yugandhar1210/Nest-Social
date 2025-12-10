@@ -1,6 +1,6 @@
 import { Expose, Transform, Type } from 'class-transformer';
 import { ObjectId } from 'src/_cores/decorators/object-id.decorator';
-import { PostDocument } from '../schemas/post.schema';
+import { PostEntity } from '../entities/post.entity';
 
 // https://res.cloudinary.com/dir7wnely/image/upload/v1746002210/oecsqxrwxsxxyjmawzlz.png
 
@@ -33,8 +33,7 @@ export class ResponsePostDto {
   @Expose()
   content: string;
   @Expose()
-  @Transform(({ obj }) => obj.reactionsCount)
-  reactionsCount: Map<IReactionType, number>;
+  reactionsCount: Record<IReactionType, number>;
   @Expose()
   @Type(() => MediaType)
   mediaFiles: MediaType[];
@@ -47,13 +46,13 @@ export class ResponsePostDto {
 
   // Custom property
   @Expose()
-  @Transform(({ obj }: { obj: PostDocument }) => obj?.author?._id)
+  @Transform(({ obj }: { obj: PostEntity }) => obj?.author?.id)
   authorId: string;
   @Expose()
-  @Transform(({ obj }: { obj: PostDocument }) => obj?.author?.name)
+  @Transform(({ obj }: { obj: PostEntity }) => obj?.author?.name)
   authorName: string;
   @Expose()
-  @Transform(({ obj }: { obj: PostDocument }) => obj?.author?.email)
+  @Transform(({ obj }: { obj: PostEntity }) => obj?.author?.email)
   authorEmail: string;
   @Expose()
   myReaction: IReactionType;

@@ -1,19 +1,21 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { UpdateCommentDto } from './dto/update-comment.dto';
-import { InjectModel } from '@nestjs/mongoose';
-import { Comment } from './schemas/comment.schema';
-import { Model, Types } from 'mongoose';
 import { PostService } from 'src/post/post.service';
 import { UserService } from 'src/user/user.service';
 import { CommentGateway } from './comment.gateway';
 import { transformDto } from 'src/_cores/utils/transform-dto.utils';
 import { ResponseCommentDto } from './dto/response-comment.dto';
+import { CommentEntity } from './entities/comment.entity';
+import { UserEntity } from 'src/user/entities/user.entity';
 
 @Injectable()
 export class CommentService {
   constructor(
-    @InjectModel(Comment.name) private commentModel: Model<Comment>,
+    @InjectRepository(CommentEntity)
+    private readonly commentRepository: Repository<CommentEntity>,
     private postService: PostService,
     private userService: UserService,
     private commentGateway: CommentGateway,
@@ -23,114 +25,138 @@ export class CommentService {
     const { postId, content, parentCommentId, replyToUserId } =
       createCommentDto;
     const post = await this.postService.findOne(postId);
+    const author = await this.userService.findOne(currentUser._id);
 
-    let realParentCommentId: Types.ObjectId | null = null;
-    let realReplyToUserId: Types.ObjectId | null = null;
-
-    if (replyToUserId) {
-      const replyToUser = await this.userService.findOne(replyToUserId);
-      realReplyToUserId = replyToUser._id;
-    }
-
+    let parentComment: CommentEntity | null = null;
     if (parentCommentId) {
-      const parentComment = await this.commentModel.findById(parentCommentId);
+      parentComment = await this.commentRepository.findOne({
+        where: { id: parentCommentId },
+        relations: ['parent'],
+      });
 
       if (!parentComment) {
         throw new NotFoundException('Parent comment does not exist');
       }
 
-      realParentCommentId = parentComment.parent?._id
-        ? parentComment.parent?._id
-        : parentComment._id;
+      parentComment = parentComment.parent ?? parentComment;
     }
 
-    const comment = new this.commentModel({
+    let replyToUser: UserEntity | null = null;
+    if (replyToUserId) {
+      replyToUser = await this.userService.findOne(replyToUserId);
+    }
+
+    const comment = this.commentRepository.create({
       content,
       post,
-      userComment: currentUser._id,
-      parent: realParentCommentId,
-      replyToUser: realReplyToUserId,
+      userComment: author,
+      parent: parentComment,
+      replyToUser,
     });
 
-    const savedComment = await comment.save();
+    const savedComment = await this.commentRepository.save(comment);
 
-    const populatedComment = await this.findOne(savedComment._id.toString());
-    const responseCommentDto = transformDto(
-      ResponseCommentDto,
-      populatedComment,
+    const populatedComment = await this.getCommentWithRelations(
+      savedComment.id,
     );
+    if (!populatedComment) {
+      throw new NotFoundException('Comment not found');
+    }
+    const viewModel = this.withReplies(populatedComment);
+    const responseCommentDto = transformDto(ResponseCommentDto, viewModel);
 
     this.commentGateway.handleCommentCreate(responseCommentDto);
+    return viewModel;
   }
 
   async getComments(postId: string) {
-    const comments = await this.commentModel
-      .find({ post: postId })
-      .populate('userComment')
-      .populate('replyToUser')
-      .populate('parent')
-      .lean();
+    const rootComments = await this.commentRepository.find({
+      where: {
+        post: { id: postId },
+        parent: IsNull(),
+      },
+      relations: [
+        'userComment',
+        'replyToUser',
+        'children',
+        'children.userComment',
+        'children.replyToUser',
+      ],
+      order: { createdAt: 'ASC' },
+    });
 
-    const finalResult: any[] = [];
-
-    for (const comment of comments) {
-      if (!comment.parent) {
-        finalResult.push({ ...comment, replies: [] });
-      }
-      if (comment.parent) {
-        const foundRootComment = finalResult.find(
-          (c) => c._id.toString() === comment.parent?._id?.toString(),
-        );
-        if (foundRootComment) {
-          foundRootComment.replies.push(comment);
-        }
-      }
-    }
-
-    return finalResult;
+    return rootComments.map((comment) => this.withReplies(comment));
   }
 
   async findOne(id: string) {
-    const comment = await this.commentModel
-      .findById(id)
-      .populate('userComment')
-      .populate('replyToUser');
+    const comment = await this.getCommentWithRelations(id);
 
     if (!comment) throw new NotFoundException('Comment not found');
 
-    return comment;
+    return this.withReplies(comment);
   }
 
   async update(id: string, updateCommentDto: UpdateCommentDto) {
-    const comment = await this.commentModel.findByIdAndUpdate(
-      id,
-      { content: updateCommentDto.content },
-      { new: true },
-    );
+    const comment = await this.commentRepository.findOne({ where: { id } });
 
     if (!comment) throw new NotFoundException('Comment not found');
+
+    comment.content = updateCommentDto.content;
+    const updatedComment = await this.commentRepository.save(comment);
 
     this.commentGateway.handleCommentUpdate(
       id,
-      comment.content,
-      comment.updatedAt,
+      updatedComment.content,
+      updatedComment.updatedAt,
     );
 
-    return comment;
+    const commentWithRelations = await this.getCommentWithRelations(id);
+    if (!commentWithRelations) {
+      throw new NotFoundException('Comment not found');
+    }
+
+    return this.withReplies(commentWithRelations);
   }
 
   async remove(id: string) {
-    const comment = await this.commentModel.findByIdAndDelete(id);
+    const comment = await this.getCommentWithRelations(id);
+
     if (!comment) throw new NotFoundException('Comment not found');
 
-    // IF THIS IS A PARENT
-    if (!comment.parent) {
-      await this.commentModel.deleteMany({ parent: comment._id });
-    }
+    await this.commentRepository.remove(comment);
 
     this.commentGateway.handleCommentRemove(
       id,
-      comment.parent ? comment.parent._id.toString() : null,
+      comment.parent ? comment.parent.id : null,
     );
+
+    return this.withReplies(comment);
+  }
+
+  private withReplies(comment: CommentEntity) {
+    const replies = [...(comment.children ?? [])]
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map((child) => this.withReplies(child));
+
+    return {
+      ...comment,
+      replies,
+    };
+  }
+
+  private async getCommentWithRelations(id: string) {
+    return this.commentRepository.findOne({
+      where: { id },
+      relations: [
+        'userComment',
+        'replyToUser',
+        'parent',
+        'parent.userComment',
+        'parent.replyToUser',
+        'children',
+        'children.userComment',
+        'children.replyToUser',
+      ],
+    });
   }
 }

@@ -1,7 +1,7 @@
-import { IsMongoId, IsNotEmpty } from 'class-validator';
+import { IsNotEmpty, IsUUID } from 'class-validator';
 
 export class CreatePrivateConversationDto {
   @IsNotEmpty()
-  @IsMongoId()
+  @IsUUID()
   participantId: string;
 }

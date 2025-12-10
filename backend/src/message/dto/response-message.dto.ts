@@ -3,7 +3,7 @@ import { ObjectId } from 'src/_cores/decorators/object-id.decorator';
 
 class SeenByDto {
   @Expose()
-  @Transform(({ obj }) => obj?._id)
+  @Transform(({ obj }) => obj?._id ?? obj?.id)
   seenById: string;
   @Expose()
   @Transform(({ obj }) => obj?.name)
@@ -22,11 +22,21 @@ export class ResponseMessageDto {
   @ObjectId()
   _id: string;
   @Expose()
-  @ObjectId()
-  @Transform(({ obj }) => obj?.conversation)
+  @Transform(({ obj }) =>
+    obj?.conversation
+      ? (() => {
+          const identifier =
+            obj.conversation._id ?? obj.conversation.id ?? obj.conversation;
+          if (identifier == null) return null;
+          return typeof identifier === 'string'
+            ? identifier
+            : (identifier.toString?.() ?? String(identifier));
+        })()
+      : null,
+  )
   conversation: string;
   @Expose()
-  @Transform(({ obj }) => obj?.sender?._id)
+  @Transform(({ obj }) => obj?.sender?._id ?? obj?.sender?.id)
   senderId: string;
   @Expose()
   @Transform(({ obj }) => obj?.sender?.name)
@@ -51,7 +61,7 @@ export class ResponseMessageDto {
   )
   mediaFiles: string[];
   @Expose()
-  isDelete: string;
+  isDelete: boolean;
 
   @Expose()
   @Type(() => SeenByDto)

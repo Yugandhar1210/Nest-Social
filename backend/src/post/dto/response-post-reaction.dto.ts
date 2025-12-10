@@ -9,7 +9,7 @@ export class ResponsePostReactionDto {
   @ObjectId()
   post: string;
   @Expose()
-  @Transform(({ obj }) => obj?.user?._id)
+  @Transform(({ obj }) => obj?.user?.id)
   userId: string;
   @Expose()
   @Transform(({ obj }) => obj?.user?.name)

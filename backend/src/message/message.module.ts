@@ -1,16 +1,15 @@
 import { Module } from '@nestjs/common';
 import { MessageService } from './message.service';
 import { MessageController } from './message.controller';
-import { MongooseModule } from '@nestjs/mongoose';
-import { Message, MessageSchema } from './schemas/message.schema';
-import { ConversationModule } from 'src/conversation/conversation.module';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { MessageEntity } from './entities/message.entity';
+import { ConversationEntity } from 'src/conversation/entities/conversation.entity';
 import { UserModule } from 'src/user/user.module';
 import { MessageGateway } from './message.gateway';
 
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: Message.name, schema: MessageSchema }]),
-    ConversationModule,
+    TypeOrmModule.forFeature([MessageEntity, ConversationEntity]),
     UserModule,
   ],
   controllers: [MessageController],
