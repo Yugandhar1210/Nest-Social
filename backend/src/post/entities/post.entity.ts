@@ -37,16 +37,10 @@ export class PostEntity {
   @Column({ type: 'varchar', default: 'public' })
   privacy: IPrivacy;
 
-  @OneToMany(
-    () => CommentEntity,
-    (comment: CommentEntity) => comment.post,
-  )
+  @OneToMany(() => CommentEntity, (comment: CommentEntity) => comment.post)
   comments: CommentEntity[];
 
-  @OneToMany(
-    () => ReactionEntity,
-    (reaction: ReactionEntity) => reaction.post,
-  )
+  @OneToMany(() => ReactionEntity, (reaction: ReactionEntity) => reaction.post)
   reactions: ReactionEntity[];
 
   @CreateDateColumn({ type: 'timestamptz' })

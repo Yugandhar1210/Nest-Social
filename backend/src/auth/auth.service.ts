@@ -75,8 +75,12 @@ export class AuthService {
 
   async signIn(signInDto: SignInDto) {
     const { email, password } = signInDto;
-    // 1) Find user by email
-    const user = await this.userRepository.findOne({ where: { email } });
+    // 1) Find user by email (include password even though column hides it by default)
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .addSelect('user.password')
+      .where('user.email = :email', { email })
+      .getOne();
     if (!user) {
       throw new NotFoundException('Bad Credentials');
     }

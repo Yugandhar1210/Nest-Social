@@ -83,10 +83,7 @@ export class UserEntity {
   )
   comments: CommentEntity[];
 
-  @OneToMany(
-    () => ReactionEntity,
-    (reaction: ReactionEntity) => reaction.user,
-  )
+  @OneToMany(() => ReactionEntity, (reaction: ReactionEntity) => reaction.user)
   reactions: ReactionEntity[];
 
   @ManyToMany(
