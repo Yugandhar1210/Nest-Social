@@ -112,6 +112,12 @@
                             Background Color (hex)
                             <input type="text" name="backgroundColor" placeholder="#fafafa" />
                         </label>
+                        <label>
+                            Attach Media (optional)
+                            <input type="file" name="mediaFiles" accept="image/*,video/*" multiple />
+                            <span class="field-hint">Attachments upload to Cloudinary automatically after the post is
+                                created.</span>
+                        </label>
                         <button type="submit">Publish</button>
                     </form>
 
@@ -150,28 +156,38 @@
                         <button type="submit">Apply Changes</button>
                     </form>
 
-                    <form id="postUploadMediaForm" class="inline-form">
+                    <form id="postUploadMediaForm" class="inline-form" enctype="multipart/form-data">
                         <h3>Append Media</h3>
                         <label>
                             Post ID
                             <input type="text" name="postId" required placeholder="Post ObjectId" data-post-target />
                         </label>
                         <label>
-                            Media JSON Array
+                            Media Files
+                            <input type="file" name="mediaFiles" accept="image/*,video/*" multiple />
+                            <span class="field-hint">Select files or paste JSON metadata below.</span>
+                        </label>
+                        <label>
+                            Media JSON Array (optional)
                             <textarea name="mediaJson" rows="3"
                                 placeholder='[ { "public_id": "...", "version": 1, "display_name": "...", "format": "png", "resource_type": "image" } ]'></textarea>
                         </label>
                         <button type="submit">Upload Media</button>
                     </form>
 
-                    <form id="postReplaceMediaForm" class="inline-form">
+                    <form id="postReplaceMediaForm" class="inline-form" enctype="multipart/form-data">
                         <h3>Replace Media</h3>
                         <label>
                             Post ID
                             <input type="text" name="postId" required placeholder="Post ObjectId" data-post-target />
                         </label>
                         <label>
-                            Media JSON Array
+                            Media Files
+                            <input type="file" name="mediaFiles" accept="image/*,video/*" multiple />
+                            <span class="field-hint">Replace everything with new uploads or paste JSON below.</span>
+                        </label>
+                        <label>
+                            Media JSON Array (optional)
                             <textarea name="mediaJson" rows="3"
                                 placeholder='[ { "public_id": "...", "version": 1, "display_name": "...", "format": "png", "resource_type": "image" } ]'></textarea>
                         </label>

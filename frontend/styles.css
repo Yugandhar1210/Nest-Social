@@ -169,6 +169,11 @@ label {
   gap: 0.35rem;
 }
 
+.field-hint {
+  font-size: 0.8rem;
+  color: #6b7280;
+}
+
 input,
 textarea,
 select,
@@ -275,6 +280,41 @@ button:hover:enabled {
   border: 1px solid #e5e7eb;
   border-radius: 0.75rem;
   background: #f9fafb;
+}
+
+.media-section {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.media-grid {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+}
+
+.media-grid figure {
+  margin: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.media-grid img,
+.media-grid video {
+  width: 100%;
+  border-radius: 0.5rem;
+  object-fit: cover;
+  background: #111827;
+  max-height: 180px;
+}
+
+.media-grid video {
+  object-fit: contain;
+}
+
+.media-grid figcaption {
+  font-size: 0.8rem;
+  color: #4b5563;
 }
 
 .list h3 {

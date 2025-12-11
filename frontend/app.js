@@ -108,6 +108,85 @@ const state = {
   nextNotificationCursor: null,
 };
 
+function getSelectedFiles(formData, fieldName = "mediaFiles") {
+  return formData
+    .getAll(fieldName)
+    .filter((value) => value instanceof File && value.size > 0);
+}
+
+function normalizeCloudinaryResource(resource) {
+  if (!resource || !resource.public_id) {
+    throw new Error("Cloudinary upload failed: missing public_id.");
+  }
+
+  const version = Number(resource.version);
+  if (Number.isNaN(version)) {
+    throw new Error("Cloudinary upload failed: invalid version value.");
+  }
+
+  const fallbackName =
+    resource.public_id.split("/").pop() ?? resource.public_id;
+  return {
+    public_id: resource.public_id,
+    version,
+    display_name:
+      resource.display_name ?? resource.original_filename ?? fallbackName,
+    format: resource.format ?? "jpg",
+    resource_type: resource.resource_type ?? "image",
+  };
+}
+
+async function uploadMediaFilesToCloudinary(files) {
+  if (!files || files.length === 0) {
+    return [];
+  }
+
+  if (!state.token) {
+    throw new Error("Sign in to upload media.");
+  }
+
+  if (files.length === 1) {
+    const formData = new FormData();
+    formData.append("file", files[0]);
+    const response = await apiRequest("/cloudinary/upload", {
+      method: "POST",
+      body: formData,
+    });
+    return response?.data ? [normalizeCloudinaryResource(response.data)] : [];
+  }
+
+  const multiFormData = new FormData();
+  files.forEach((file) => multiFormData.append("files", file));
+  const response = await apiRequest("/cloudinary/upload-multiple", {
+    method: "POST",
+    body: multiFormData,
+  });
+  const uploaded = Array.isArray(response?.data) ? response.data : [];
+  return uploaded.map(normalizeCloudinaryResource);
+}
+
+async function resolveMediaPayload(formData, options = {}) {
+  const fieldName = options.fieldName ?? "mediaFiles";
+  const jsonField = options.jsonField ?? "mediaJson";
+  const files = getSelectedFiles(formData, fieldName);
+
+  if (files.length > 0) {
+    setStatus("Uploading media to Cloudinary...", "info");
+    return uploadMediaFilesToCloudinary(files);
+  }
+
+  const mediaJson = formData.get(jsonField);
+  if (!mediaJson) {
+    return [];
+  }
+
+  const parsed = parseJsonInput(mediaJson, []);
+  if (!Array.isArray(parsed)) {
+    throw new Error("Media JSON must be an array of entries.");
+  }
+  return parsed;
+}
+
 function setStatus(message, tone = "info") {
   statusBox.textContent = message;
   statusBox.dataset.tone = tone;
@@ -298,11 +377,22 @@ function renderPosts(posts, append = false) {
     const article = document.createElement("article");
     const mediaMarkup =
       Array.isArray(post.mediaFiles) && post.mediaFiles.length
-        ? `<details><summary>Media files (${
-            post.mediaFiles.length
-          })</summary><pre>${escapeHtml(
-            JSON.stringify(post.mediaFiles, null, 2)
-          )}</pre></details>`
+        ? `<div class="media-section">
+              <div class="media-grid">
+                ${post.mediaFiles
+                  .map((media) => {
+                    const url = escapeHtml(media.url ?? "");
+                    const caption = escapeHtml(
+                      media.display_name ?? media.public_id ?? "media"
+                    );
+                    if (media.resource_type === "video") {
+                      return `<figure><video src="${url}" controls></video><figcaption>${caption}</figcaption></figure>`;
+                    }
+                    return `<figure><img src="${url}" alt="${caption}" /><figcaption>${caption}</figcaption></figure>`;
+                  })
+                  .join("")}
+              </div>
+            </div>`
         : "";
 
     const reactionCounts = escapeHtml(
@@ -465,10 +555,11 @@ function handleLogout() {
 async function handleCreatePost(event) {
   event.preventDefault();
   const formData = new FormData(createPostForm);
+  const mediaPayload = await resolveMediaPayload(formData);
+
   const payload = Object.fromEntries(formData.entries());
-  if (!payload.backgroundColor) {
-    delete payload.backgroundColor;
-  }
+  if (!payload.backgroundColor) delete payload.backgroundColor;
+  delete payload.mediaFiles;
 
   try {
     const response = await apiRequest("/posts", {
@@ -476,7 +567,16 @@ async function handleCreatePost(event) {
       body: payload,
     });
     const createdPost = response?.data;
-    setStatus(`Post created (${createdPost?._id ?? "unknown id"}).`, "success");
+    const postId = createdPost?._id;
+
+    if (postId && mediaPayload.length > 0) {
+      await apiRequest(`/posts/${postId}/upload`, {
+        method: "PATCH",
+        body: mediaPayload,
+      });
+    }
+
+    setStatus(`Post created (${postId ?? "unknown id"}).`, "success");
     createPostForm.reset();
     await loadPosts({ resetInputCursor: true });
   } catch (error) {
@@ -712,15 +812,12 @@ async function onUpdatePost(formData) {
 async function onAppendPostMedia(formData) {
   const postId = formData.get("postId")?.trim();
   if (!postId) throw new Error("Provide a post ID.");
-  const media = parseJsonInput(formData.get("mediaJson"), []);
+  const media = await resolveMediaPayload(formData);
   if (!Array.isArray(media) || media.length === 0) {
-    throw new Error("Provide a JSON array with at least one media entry.");
+    throw new Error("Provide at least one media entry or file.");
   }
 
-  await apiRequest(`/posts/${postId}/upload`, {
-    method: "PATCH",
-    body: media,
-  });
+  await apiRequest(`/posts/${postId}/upload`, { method: "PATCH", body: media });
   setStatus("Media appended to post.", "success");
   await fetchPostDetails(postId, { silent: true });
 }
@@ -728,9 +825,9 @@ async function onAppendPostMedia(formData) {
 async function onReplacePostMedia(formData) {
   const postId = formData.get("postId")?.trim();
   if (!postId) throw new Error("Provide a post ID.");
-  const media = parseJsonInput(formData.get("mediaJson"), []);
+  const media = await resolveMediaPayload(formData);
   if (!Array.isArray(media) || media.length === 0) {
-    throw new Error("Provide a JSON array with at least one media entry.");
+    throw new Error("Provide at least one media entry or file.");
   }
 
   await apiRequest(`/posts/${postId}/replace`, {
